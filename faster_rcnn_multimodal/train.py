@@ -22,6 +22,7 @@ if str(_ROOT) not in sys.path:
 from faster_rcnn_multimodal.data_yaml import load_data_yaml, resolve_split_paths
 from faster_rcnn_multimodal.dataset import MultimodalSixChannelDataset, collate_fn
 from faster_rcnn_multimodal.map_metrics import evaluate_dataset_map
+from faster_rcnn_multimodal.dual_deform_backbone import build_faster_rcnn_dual_deform_c3k2_wt_l2
 from faster_rcnn_multimodal.model_builder import build_faster_rcnn_resnet50_fpn_6ch
 
 
@@ -51,8 +52,13 @@ def _write_args_yaml(save_dir: Path, args_ns: argparse.Namespace, data_cfg: Dict
         "ch": 6,
         "task": "detect",
         "mode": "train",
-        "model": "faster_rcnn_multimodal/resnet50_fpn_6ch",
-        "detector": "faster_rcnn_resnet50_fpn",
+        "model": getattr(args_ns, "arch", "resnet50_6ch"),
+        "detector": (
+            "faster_rcnn_dual_deform_c3k2_wt_l2"
+            if getattr(args_ns, "arch", "") == "dual_deform_c3k2_wt_l2"
+            else "faster_rcnn_resnet50_fpn"
+        ),
+        "yolo_yaml": str(getattr(args_ns, "yolo_yaml", "")),
         "data": str(getattr(args_ns, "data", "data.yaml")),
         "epochs": args_ns.epochs,
         "time": None,
@@ -67,7 +73,11 @@ def _write_args_yaml(save_dir: Path, args_ns: argparse.Namespace, data_cfg: Dict
         "project": args_ns.project,
         "name": args_ns.name,
         "exist_ok": args_ns.exist_ok,
-        "pretrained": not getattr(args_ns, "no_pretrained_detection", False),
+        "pretrained": (
+            False
+            if getattr(args_ns, "arch", "") == "dual_deform_c3k2_wt_l2"
+            else (not getattr(args_ns, "no_pretrained_detection", False))
+        ),
         "optimizer": "SGD",
         "verbose": True,
         "seed": args_ns.seed,
@@ -88,9 +98,10 @@ def _write_args_yaml(save_dir: Path, args_ns: argparse.Namespace, data_cfg: Dict
         "nc": data_cfg.get("nc", 0),
         "names": data_cfg.get("names", []),
         "frcnn_notes": (
-            "train/cls_loss = loss_objectness + loss_classifier; "
-            "train/box_loss = loss_rpn_box_reg + loss_box_reg; "
-            "train/dfl_loss = 0 (Faster R-CNN 无 DFL)。"
+            "dual_deform: 双支路+C3k2_WT_L2+四层Deform 与 yolo_yaml 骨干 0–24 一致，再接 torchvision FPN+FRCNN；"
+            "resnet50_6ch: 标准 6ch early fusion。"
+            " train/cls_loss = loss_objectness + loss_classifier；"
+            "train/box_loss = loss_rpn_box_reg + loss_box_reg；train/dfl_loss = 0。"
         ),
     }
     with open(save_dir / "args.yaml", "w", encoding="utf-8") as f:
@@ -282,6 +293,19 @@ def parse_args(argv: List[str] | None = None) -> argparse.Namespace:
     p.add_argument("--val-each-epoch", action="store_true", help="每轮算 mAP（慢）；默认仅最后一轮验证（对齐 baseline CSV 形态）")
     p.add_argument("--amp", action="store_true")
     p.add_argument("--fraction", type=float, default=1.0, help="仅用部分训练图（0~1），用于冒烟测试")
+    p.add_argument(
+        "--arch",
+        type=str,
+        default="resnet50_6ch",
+        choices=("resnet50_6ch", "dual_deform_c3k2_wt_l2"),
+        help="resnet50_6ch: 单骨干 6 通道 early fusion；dual_deform_c3k2_wt_l2: 与 c3k2_wt_l2 yaml 一致的双支路+Deform+FPN+FRCNN",
+    )
+    p.add_argument(
+        "--yolo-yaml",
+        type=str,
+        default="improve_multimodal/yolo11/ablation/yolo11-rgbir-c3k2-wt-l2.yaml",
+        help="仅 arch=dual_deform_c3k2_wt_l2 时使用（相对项目根或绝对路径）",
+    )
     return p.parse_args(argv)
 
 
@@ -317,16 +341,23 @@ def main(argv: List[str] | None = None) -> int:
     _write_args_yaml(save_dir, args, data_cfg, save_dir_str)
     csv_path = save_dir / "results.csv"
     _write_results_header(csv_path)
-    _append_train_log(save_dir, f"[FRCNN] save_dir={save_dir} nc={nc} epochs={args.epochs} batch={args.batch}")
+    tag = "[FRCNN-dual-deform]" if args.arch == "dual_deform_c3k2_wt_l2" else "[FRCNN]"
+    _append_train_log(save_dir, f"{tag} save_dir={save_dir} nc={nc} arch={args.arch} epochs={args.epochs} batch={args.batch}")
 
     device = torch.device(args.device)
-    pretrained_det = not getattr(args, "no_pretrained_detection", False)
-    model = build_faster_rcnn_resnet50_fpn_6ch(
-        nc,
-        pretrained_detection=pretrained_det,
-        min_size=args.imgsz,
-        max_size=args.imgsz,
-    )
+    if args.arch == "dual_deform_c3k2_wt_l2":
+        yp = Path(args.yolo_yaml)
+        if not yp.is_absolute():
+            yp = _ROOT / yp
+        model = build_faster_rcnn_dual_deform_c3k2_wt_l2(nc, yaml_path=yp, min_size=args.imgsz, max_size=args.imgsz)
+    else:
+        pretrained_det = not getattr(args, "no_pretrained_detection", False)
+        model = build_faster_rcnn_resnet50_fpn_6ch(
+            nc,
+            pretrained_detection=pretrained_det,
+            min_size=args.imgsz,
+            max_size=args.imgsz,
+        )
     model.to(device)
 
     ds_tr = MultimodalSixChannelDataset(train_im, train_lb, augment_hflip=True, seed=args.seed)
@@ -404,7 +435,7 @@ def main(argv: List[str] | None = None) -> int:
         )
 
     _write_architecture_doc(save_dir, data_cfg, args)
-    _append_train_log(save_dir, "[FRCNN] done.")
+    _append_train_log(save_dir, f"{tag} done.")
     print(f"Finished. Artifacts under {save_dir}")
     return 0
 
