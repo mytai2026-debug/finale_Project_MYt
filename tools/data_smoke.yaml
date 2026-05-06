@@ -1,0 +1,8 @@
+# Smoke dataset config. Pair with --fraction for fast sanity checks.
+path: /Users/kelvinm/3TDL_RD/poc_myt/yolo-multimodal_main/datasets
+train: images/train
+val: images/train
+test:
+
+nc: 3
+names: ["crowd", "person", "rider"]

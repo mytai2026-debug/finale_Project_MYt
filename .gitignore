@@ -1,0 +1,28 @@
+# Large / reproducible elsewhere
+datasets/
+runs/
+*.pt
+*.pth
+*.onnx
+*.engine
+*.mlmodel
+wandb/
+.ultralytics/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.venv/
+venv/
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
