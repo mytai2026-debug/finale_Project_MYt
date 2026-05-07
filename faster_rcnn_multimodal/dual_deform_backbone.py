@@ -101,6 +101,7 @@ def build_faster_rcnn_dual_deform_c3k2_wt_l2(
         sizes=((32,), (64,), (128,), (256,)),
         aspect_ratios=((0.5, 1.0, 2.0),) * 4,
     )
+    # 较 torchvision 默认更小的 RPN/ROI 批采样，降低显存峰值（多任务共卡时预防 OOM）
     model = FasterRCNN(
         backbone,
         num_classes=num_classes,
@@ -109,6 +110,8 @@ def build_faster_rcnn_dual_deform_c3k2_wt_l2(
         image_mean=image_mean,
         image_std=image_std,
         rpn_anchor_generator=anchor_generator,
+        rpn_batch_size_per_image=128,
+        box_batch_size_per_image=256,
     )
     model.transform = GeneralizedRCNNTransform(
         min_size=min_size,

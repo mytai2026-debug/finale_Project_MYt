@@ -2,13 +2,18 @@
 """训练双模态 6 通道 Faster R-CNN，并写出与 Ultralytics YOLO 对齐的 runs 产物。"""
 from __future__ import annotations
 
+import os
+
+# 须在 import torch / 首次 CUDA 初始化之前：减轻显存碎片与多进程共卡时的峰值 OOM
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
 import argparse
 import csv
 import random
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -121,6 +126,39 @@ def _write_results_header(csv_path: Path) -> None:
     )
     with open(csv_path, "w", encoding="utf-8") as f:
         f.write(header)
+
+
+def _read_last_epoch_time_from_csv(csv_path: Path) -> Tuple[int, float]:
+    """CSV 最后一行数据：epoch 与 time 列；无数据则 (0, 0.0)。"""
+    if not csv_path.exists():
+        return 0, 0.0
+    lines = csv_path.read_text(encoding="utf-8").strip().splitlines()
+    if len(lines) < 2:
+        return 0, 0.0
+    parts = lines[-1].split(",")
+    try:
+        ep = int(float(parts[0]))
+        t_accum = float(parts[1])
+    except (IndexError, ValueError):
+        return 0, 0.0
+    return ep, t_accum
+
+
+def _best_map50_from_csv(csv_path: Path) -> float:
+    """扫描已有 results.csv 中 metrics/mAP50(B) 最大值（第 8 列，0-based index 7）。"""
+    if not csv_path.exists():
+        return -1.0
+    best = -1.0
+    with open(csv_path, newline="", encoding="utf-8") as f:
+        r = csv.DictReader(f)
+        for row in r:
+            try:
+                v = float(row.get("metrics/mAP50(B)", "") or -1.0)
+            except ValueError:
+                continue
+            if v > best:
+                best = v
+    return best
 
 
 def _append_results_row(
@@ -306,6 +344,11 @@ def parse_args(argv: List[str] | None = None) -> argparse.Namespace:
         default="improve_multimodal/yolo11/ablation/yolo11-rgbir-c3k2-wt-l2.yaml",
         help="仅 arch=dual_deform_c3k2_wt_l2 时使用（相对项目根或绝对路径）",
     )
+    p.add_argument(
+        "--resume",
+        action="store_true",
+        help="从 save_dir/weights/last.pth 与 results.csv 末行继续（不覆盖 CSV 表头与历史行；优化器重新创建）",
+    )
     return p.parse_args(argv)
 
 
@@ -340,9 +383,25 @@ def main(argv: List[str] | None = None) -> int:
 
     _write_args_yaml(save_dir, args, data_cfg, save_dir_str)
     csv_path = save_dir / "results.csv"
-    _write_results_header(csv_path)
     tag = "[FRCNN-dual-deform]" if args.arch == "dual_deform_c3k2_wt_l2" else "[FRCNN]"
-    _append_train_log(save_dir, f"{tag} save_dir={save_dir} nc={nc} arch={args.arch} epochs={args.epochs} batch={args.batch}")
+    last_ckpt = weights_dir / "last.pth"
+    start_epoch = 1
+    t_prev = 0.0
+    if getattr(args, "resume", False):
+        if not last_ckpt.exists():
+            raise FileNotFoundError(f"--resume 需要 {last_ckpt}")
+        last_ep, t_prev = _read_last_epoch_time_from_csv(csv_path)
+        start_epoch = last_ep + 1
+        if start_epoch > args.epochs:
+            print(f"[resume] 已完成 {last_ep}/{args.epochs}，无需继续。")
+            return 0
+        _append_train_log(
+            save_dir,
+            f"{tag} RESUME from epoch {start_epoch} (csv last={last_ep}) save_dir={save_dir} arch={args.arch}",
+        )
+    else:
+        _write_results_header(csv_path)
+        _append_train_log(save_dir, f"{tag} save_dir={save_dir} nc={nc} arch={args.arch} epochs={args.epochs} batch={args.batch}")
 
     device = torch.device(args.device)
     if args.arch == "dual_deform_c3k2_wt_l2":
@@ -359,6 +418,9 @@ def main(argv: List[str] | None = None) -> int:
             max_size=args.imgsz,
         )
     model.to(device)
+    if getattr(args, "resume", False):
+        state = torch.load(last_ckpt, map_location=device)
+        model.load_state_dict(state)
 
     ds_tr = MultimodalSixChannelDataset(train_im, train_lb, augment_hflip=True, seed=args.seed)
     ds_va = MultimodalSixChannelDataset(val_im, val_lb, augment_hflip=False, seed=args.seed)
@@ -383,9 +445,9 @@ def main(argv: List[str] | None = None) -> int:
     optimizer = torch.optim.SGD(params, lr=args.lr0, momentum=args.momentum, weight_decay=args.weight_decay)
     scaler = torch.cuda.amp.GradScaler() if args.amp and device.type == "cuda" else None
 
-    t0 = time.time()
-    best_map = -1.0
-    for epoch in range(1, args.epochs + 1):
+    t0 = time.time() - (t_prev if getattr(args, "resume", False) else 0.0)
+    best_map = _best_map50_from_csv(csv_path) if getattr(args, "resume", False) else -1.0
+    for epoch in range(start_epoch, args.epochs + 1):
         if epoch <= args.warmup_epochs:
             lr = args.lr0 * float(epoch) / float(max(args.warmup_epochs, 1))
         else:
@@ -433,6 +495,8 @@ def main(argv: List[str] | None = None) -> int:
             f"epoch={epoch} train_box={tr['train/box_loss']:.4f} train_cls={tr['train/cls_loss']:.4f} "
             f"mAP50={m50:.4f} mAP50-95={m5095:.4f} lr={lr:.6g}",
         )
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
 
     _write_architecture_doc(save_dir, data_cfg, args)
     _append_train_log(save_dir, f"{tag} done.")
