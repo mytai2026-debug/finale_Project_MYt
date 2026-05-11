@@ -3,6 +3,8 @@ datasets/
 # symlink at repo root -> /data (not the datasets/ directory pattern above)
 /datasets
 runs/
+# symlink at repo root -> /data
+/runs
 *.pt
 *.pth
 *.onnx
