@@ -1,4 +1,4 @@
-path: /data/yolo-multimodal_main/datasets  # 数据盘 /data（物理数据），仓库内 datasets 为指向此路径的符号链接
+path: /data/yolo-multimodal_main/source_dataset  # 源数据集位于数据盘
 
 train: images/train  # 可见光训练图像目录（相对于 path），红外目录默认为 image/train
 val: images/val      # 可见光验证图像目录（相对于 path），红外目录默认为 image/val

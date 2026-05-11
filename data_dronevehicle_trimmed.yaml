@@ -1,0 +1,8 @@
+path: /data/yolo-multimodal_main/dronevehicle_trimmed  # DroneVehicle 去白边版本（数据盘）
+
+train: images/train
+val: images/val
+test:
+
+nc: 5
+names: ["car", "truck", "bus", "van", "freight_car"]
