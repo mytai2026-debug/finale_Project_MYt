@@ -3,9 +3,9 @@
 
 This script keeps the original dataset untouched and writes processed data to
 another root directory with the same multimodal layout:
-  - images/{train,val}
-  - image/{train,val}
-  - labels/{train,val}
+  - images/{train,val,test}
+  - image/{train,val,test}
+  - labels/{train,val,test}
 """
 
 from __future__ import annotations
@@ -209,6 +209,12 @@ def main() -> None:
     parser.add_argument("--white-thr", type=int, default=245)
     parser.add_argument("--line-white-ratio", type=float, default=0.99)
     parser.add_argument("--max-margin-px", type=int, default=200)
+    parser.add_argument(
+        "--splits",
+        type=str,
+        default="train,val,test",
+        help="Comma-separated splits to process (default: train,val,test).",
+    )
     args = parser.parse_args()
 
     src = args.src.resolve()
@@ -217,7 +223,11 @@ def main() -> None:
         raise FileNotFoundError(src)
     dst.mkdir(parents=True, exist_ok=True)
 
-    for split in ("train", "val"):
+    split_list = [s.strip() for s in args.splits.split(",") if s.strip()]
+    if not split_list:
+        raise ValueError("No splits in --splits")
+
+    for split in split_list:
         process_split(
             src_root=src,
             dst_root=dst,

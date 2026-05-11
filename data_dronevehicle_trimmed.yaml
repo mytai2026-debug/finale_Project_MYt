@@ -2,7 +2,7 @@ path: /data/yolo-multimodal_main/dronevehicle_trimmed  # DroneVehicle 去白边�
 
 train: images/train
 val: images/val
-test:
+test: images/test  # 与 dronevehicle 相同布局；可见光/红外/标签均已去白边
 
 nc: 5
 names: ["car", "truck", "bus", "van", "freight_car"]

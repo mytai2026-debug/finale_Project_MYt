@@ -125,6 +125,14 @@ def main() -> None:
 
     print(f"train: xml={t_converted}, skipped_boxes={t_skipped}, empty_labels={t_empty}")
     print(f"val:   xml={v_converted}, skipped_boxes={v_skipped}, empty_labels={v_empty}")
+
+    # 官方 test.zip 解压到 raw/test/ 后：raw/test/testlabel、testimg、testimgr
+    test_xml = root / "raw" / "test" / "testlabel"
+    test_out = root / "labels" / "test"
+    if test_xml.is_dir():
+        te_converted, te_skipped, te_empty = convert_split(test_xml, test_out)
+        print(f"test:  xml={te_converted}, skipped_boxes={te_skipped}, empty_labels={te_empty}")
+
     print(f"classes: {CLASS_NAMES}")
 
 

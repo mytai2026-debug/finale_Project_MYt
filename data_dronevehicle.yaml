@@ -2,7 +2,7 @@ path: /data/yolo-multimodal_main/dronevehicle  # DroneVehicle 位于数据盘
 
 train: images/train
 val: images/val
-test:
+test: images/test  # 可见光测试图像；红外为 image/test
 
 nc: 5
 names: ["car", "truck", "bus", "van", "freight_car"]
