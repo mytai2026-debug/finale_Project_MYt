@@ -1,5 +1,6 @@
 # Large / reproducible elsewhere
 datasets/
+/datasets  # symlink at repo root -> data disk; ignore so `git status` stays clean
 runs/
 *.pt
 *.pth
