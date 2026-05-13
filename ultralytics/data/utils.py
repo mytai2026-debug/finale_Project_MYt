@@ -7,9 +7,15 @@ import random
 import subprocess
 import time
 import zipfile
+from contextlib import contextmanager
 from multiprocessing.pool import ThreadPool
 from pathlib import Path
 from tarfile import is_tarfile
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 import cv2
 import numpy as np
@@ -651,24 +657,50 @@ def autosplit(path=DATASETS_DIR / "coco8/images", weights=(0.9, 0.1, 0.0), annot
                 f.write(f"./{img.relative_to(path.parent).as_posix()}" + "\n")  # add image to txt file
 
 
+@contextmanager
+def _dataset_cache_flock(cache_path: Path, *, exclusive: bool):
+    """同一 labels 目录下多进程训练时，串行化 *.cache 读写，避免 unlink/rename 竞态。"""
+    cache_path = Path(cache_path)
+    if fcntl is None or not is_dir_writeable(cache_path.parent):
+        yield
+        return
+    lock_p = Path(str(cache_path) + ".lock")
+    lock_p.parent.mkdir(parents=True, exist_ok=True)
+    lock_f = open(lock_p, "a+", encoding="utf-8")
+    try:
+        op = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        fcntl.flock(lock_f.fileno(), op)
+        yield
+    finally:
+        try:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        lock_f.close()
+
+
 def load_dataset_cache_file(path):
     """Load an Ultralytics *.cache dictionary from path."""
     import gc
 
-    gc.disable()  # reduce pickle load time https://github.com/ultralytics/ultralytics/pull/1585
-    cache = np.load(str(path), allow_pickle=True).item()  # load dict
-    gc.enable()
+    path = Path(path)
+    with _dataset_cache_flock(path, exclusive=False):
+        gc.disable()
+        cache = np.load(str(path), allow_pickle=True).item()
+        gc.enable()
     return cache
 
 
 def save_dataset_cache_file(prefix, path, x, version):
     """Save an Ultralytics dataset *.cache dictionary x to path."""
+    path = Path(path)
     x["version"] = version  # add cache version
     if is_dir_writeable(path.parent):
-        if path.exists():
-            path.unlink()  # remove *.cache file if exists
-        np.save(str(path), x)  # save cache for next time
-        path.with_suffix(".cache.npy").rename(path)  # remove .npy suffix
-        LOGGER.info(f"{prefix}New cache created: {path}")
+        with _dataset_cache_flock(path, exclusive=True):
+            if path.exists():
+                path.unlink()  # remove *.cache file if exists
+            np.save(str(path), x)  # save cache for next time
+            path.with_suffix(".cache.npy").rename(path)  # remove .npy suffix
+            LOGGER.info(f"{prefix}New cache created: {path}")
     else:
         LOGGER.warning(f"{prefix}WARNING ⚠️ Cache directory {path.parent} is not writeable, cache not saved.")

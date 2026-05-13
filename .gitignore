@@ -1,3 +1,6 @@
+# Local bulk backups (git bundle 等)
+backups/*.bundle
+
 # Large / reproducible elsewhere
 datasets/
 # symlink at repo root -> /data (not the datasets/ directory pattern above)

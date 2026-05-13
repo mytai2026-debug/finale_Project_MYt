@@ -322,7 +322,12 @@ def parse_args(argv: List[str] | None = None) -> argparse.Namespace:
     p.add_argument("--momentum", type=float, default=0.9)
     p.add_argument("--weight_decay", type=float, default=1e-4)
     p.add_argument("--warmup_epochs", type=int, default=3)
-    p.add_argument("--patience", type=int, default=100, help="占位，与 YOLO args.yaml 对齐（当前未实现早停）")
+    p.add_argument(
+        "--patience",
+        type=int,
+        default=100,
+        help="若满足 0 < patience < epochs：按 metrics/mAP50(B) 早停（每 epoch 验证）；否则不占位早停（默认仍只在最后一轮验证，除非 --val-each-epoch）",
+    )
     p.add_argument(
         "--no-pretrained-detection",
         action="store_true",
@@ -447,6 +452,8 @@ def main(argv: List[str] | None = None) -> int:
 
     t0 = time.time() - (t_prev if getattr(args, "resume", False) else 0.0)
     best_map = _best_map50_from_csv(csv_path) if getattr(args, "resume", False) else -1.0
+    early_stop = 0 < int(args.patience) < int(args.epochs)
+    epochs_no_improve = 0
     for epoch in range(start_epoch, args.epochs + 1):
         if epoch <= args.warmup_epochs:
             lr = args.lr0 * float(epoch) / float(max(args.warmup_epochs, 1))
@@ -461,13 +468,16 @@ def main(argv: List[str] | None = None) -> int:
         lr = optimizer.param_groups[0]["lr"]
 
         is_last = epoch == args.epochs
-        run_val = args.val_each_epoch or is_last
+        run_val = bool(args.val_each_epoch or is_last or early_stop)
         if run_val:
             vloss = validate_losses(model, dl_va, device)
             m50, m5095, prec, rec = evaluate_dataset_map(model, dl_va, device, nc)
             if m50 > best_map:
                 best_map = m50
+                epochs_no_improve = 0
                 torch.save(model.state_dict(), weights_dir / "best.pth")
+            else:
+                epochs_no_improve += 1
             torch.save(model.state_dict(), weights_dir / "last.pth")
         else:
             vloss = {"val/box_loss": 0.0, "val/cls_loss": 0.0, "val/dfl_loss": 0.0}
@@ -495,6 +505,14 @@ def main(argv: List[str] | None = None) -> int:
             f"epoch={epoch} train_box={tr['train/box_loss']:.4f} train_cls={tr['train/cls_loss']:.4f} "
             f"mAP50={m50:.4f} mAP50-95={m5095:.4f} lr={lr:.6g}",
         )
+        if early_stop and run_val and epochs_no_improve >= int(args.patience):
+            _append_train_log(
+                save_dir,
+                f"{tag} early_stop epoch={epoch} patience={args.patience} epochs_no_improve={epochs_no_improve} "
+                f"best_metrics/mAP50(B)={best_map:.5f}",
+            )
+            print(f"Early stop at epoch {epoch} (patience={args.patience}) best mAP50={best_map:.5f}")
+            break
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
